@@ -1,0 +1,134 @@
+// Soft-disc physics. Each monster is a springy disc for stacking, plus a ring of 40 radii that squashes and wobbles for looks.
+export const N = 40, TAU = Math.PI * 2;
+const G = 24, SUB = 6, SOFT = .0011;
+const C = new Float32Array(N), S = new Float32Array(N); for (let i = 0; i < N; i++) { C[i] = Math.cos(i / N * TAU); S[i] = Math.sin(i / N * TAU); }
+let uid = 1;
+export function makeBody(kind, R, x, y) {
+  return { id: uid++, kind, R0: R, R, x, y, px: x, py: y, vx: 0, vy: 0, a: 0, w: 0, im: 1 / (R ** 1.7), s: new Float32Array(N).fill(1), v: new Float32Array(N), gap: new Float32Array(N).fill(1), con: new Float32Array(N), near: [], press: 0, age: 0, grow: 1, gv: 0, merging: null, landed: false, over: 0, zs: 1 };
+}
+export class Jar {
+  constructor(on, M) { this.M = M; this.b = []; this.merges = []; this.on = on; this.t = 0; this.gx = 0; this.gy = 1; this.pow = null; this.calm = 0; this.g0 = 1; this.sg = 1; }
+  add(b) { this.b.push(b); return b; }
+  poke(b, dx, dy, j) { const a = Math.atan2(dy, dx); for (let i = 0; i < N; i++) b.v[i] -= j * Math.cos(2 * (i / N * TAU - a)); }
+  step(dt) {
+    this.t += dt; this.calm = Math.max(0, this.calm - dt); if (this.pow) this.runPower(dt); const B = this.b, h = dt / SUB;
+    for (const b of B) {
+      b.age += dt; b.near.length = 0; b.press *= .8;
+      b.gv += ((1 - b.grow) * 420 - b.gv * 17) * dt; b.grow = Math.max(.4, b.grow + b.gv * dt); b.R = b.R0 * b.grow;
+    }
+    const L = this.M.LINE, pairs = [], up = this.pow || this.calm > 0;
+    for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) { const a = B[i], b = B[j], r = (a.R + b.R) * 1.36, dx = b.x - a.x, dy = b.y - a.y; if (dx * dx + dy * dy < r * r) pairs.push([a, b]); }
+    for (const m of this.merges) m.t += dt;
+    for (let s = 0; s < SUB; s++) {
+      for (const b of B) { b.ux = b.vx; b.uy = b.vy; b.vy -= G * this.gy * this.g0 * this.sg * h; b.vx += G * this.gx * h; b.px = b.x; b.py = b.y; b.x += b.vx * h; b.y += b.vy * h; b.a += b.w * h; }
+      for (const m of this.merges) { // drawn together, faster and faster
+        const { a, b } = m, k = 1 - Math.exp(-h * (5 + m.t * 75)), dx = b.x - a.x, dy = b.y - a.y, wa = a.im / (a.im + b.im); a.x += dx * k * wa; a.y += dy * k * wa; b.x -= dx * k * (1 - wa); b.y -= dy * k * (1 - wa);
+      }
+      const hits = [];
+      for (const [a, b] of pairs) {
+        if ((a.merging && a.merging === b.merging) || (this.pow?.k === 8 && a.mate !== b && b.mate !== a && (a.mate || b.mate))) continue; // twins slip past the crowd
+        const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1e-4, r = a.R + b.R, o = r - d; if (o <= 0) continue;
+        this.push(a, b, dx / d, dy / d, o, Math.min(a.R, b.R), h, hits);
+      }
+      for (const b of B) this.walls(b, h, hits);
+      for (const b of B) { if (b.y > L + (up ? 3.25 : 1.65) && b.y > b.py) b.y = b.py; const m = this.M.W - b.R * .7; b.x = Math.max(-m, Math.min(m, b.x)); b.y = Math.max(b.R * .7, b.y); b.vx = (b.x - b.px) / h; b.vy = (b.y - b.py) / h; }
+      for (const c of hits) this.rub(c, h);
+      const f = Math.exp(-h * 1.6), fv = Math.exp(-h * .25);
+      for (const b of B) { b.w = (b.w - Math.sin(b.a) * 9 * h) * f; b.vx *= fv; b.vy *= fv; if (b.vy > 0 && b.y + b.R > L + (up ? 2.85 : .35)) b.vy = b.y > L + (up ? 2.85 : .85) ? 0 : b.vy * Math.exp(-h * 30); /* the lid: lifted while a power runs */ const v = Math.hypot(b.vx, b.vy); if (v > 26) { b.vx *= 26 / v; b.vy *= 26 / v; } }
+    }
+    for (const [a, b] of pairs) {
+      if (a.merging && a.merging === b.merging) continue;
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1e-4, p = (d * d + a.R * a.R - b.R * b.R) / (2 * d);
+      a.near.push(dx / d, dy / d, p / a.R); b.near.push(-dx / d, -dy / d, (d - p) / b.R);
+      if (((a.kind === b.kind && !a.special) || (a.wild && (!b.special || b.wild)) || (b.wild && !a.special)) && !(a.gilt && b.kind === 12) && !(b.gilt && a.kind === 12) && !a.merging && !b.merging && !a.held && !b.held && d < (a.R + b.R) * (a.wild || b.wild ? .985 : 1.005) && a.age > .06 && b.age > .06) { const m = { a, b, t: 0, kind: a.wild ? (b.wild ? 3 : b.kind) : a.kind }; a.merging = b.merging = m; this.merges.push(m); this.on.start?.(m); }
+    }
+    for (const b of B) { this.wallsNear(b); this.shape(b, dt); }
+    for (const m of [...this.merges]) { const d = Math.hypot(m.a.x - m.b.x, m.a.y - m.b.y); if ((m.t > .19 && d < m.a.R * .5) || m.t > .4) { this.merges.splice(this.merges.indexOf(m), 1); this.fuse(m); } }
+  }
+  push(a, b, nx, ny, o, r, h, hits) { // XPBD: springy up to a point, then firm
+    const wa = a.im, wb = b ? b.im : 0, soft = SOFT * Math.max(.35, r) / (h * h), hard = r * .3;
+    let l = o / (wa + wb + soft * (o > hard ? .12 : 1));
+    a.x -= nx * l * wa; a.y -= ny * l * wa; if (b) { b.x += nx * l * wb; b.y += ny * l * wb; b.press += o / b.R / SUB; }
+    a.press += o / a.R / SUB; hits.push([a, b, nx, ny, l / h]);
+  }
+  walls(b, h, hits) {
+    const r = b.R;
+    if (r < this.M.RC && b.y < this.M.RC && Math.abs(b.x) > this.M.W - this.M.RC) {
+      const cx = Math.sign(b.x) * (this.M.W - this.M.RC), dx = b.x - cx, dy = b.y - this.M.RC, d = Math.hypot(dx, dy) || 1e-4, o = d + r - this.M.RC; if (o > 0) this.push(b, null, dx / d, dy / d, o, r, h, hits); return;
+    }
+    if (b.x - r < -this.M.W) this.push(b, null, -1, 0, -this.M.W - b.x + r, r, h, hits);
+    if (b.x + r > this.M.W) this.push(b, null, 1, 0, b.x + r - this.M.W, r, h, hits);
+    if (b.y - r < 0) this.push(b, null, 0, -1, r - b.y, r, h, hits);
+  }
+  wallsNear(b) {
+    const r = b.R, n = b.near;
+    if (r < this.M.RC && b.y < this.M.RC && Math.abs(b.x) > this.M.W - this.M.RC) { const cx = Math.sign(b.x) * (this.M.W - this.M.RC), dx = b.x - cx, dy = b.y - this.M.RC, d = Math.hypot(dx, dy) || 1e-4; n.push(dx / d, dy / d, (this.M.RC - d) / r); return; }
+    if (b.x < 0) { n.push(-1, 0, (b.x + this.M.W) / r); } else n.push(1, 0, (this.M.W - b.x) / r);
+    if (r > 1.4) n.push(b.x < 0 ? 1 : -1, 0, (this.M.W - Math.abs(b.x) + 2 * Math.abs(b.x)) / r);
+    n.push(0, -1, b.y / r);
+  }
+  // Snork mid-hop is a rubber ball: what comes in goes back out, a little less each time.
+  bounce(a, b, nx, ny) {
+    const p = this.pow, me = p.b, s = a === me ? 1 : -1, o = s > 0 ? b : a, mx = nx * s, my = ny * s, vo = o ? o.ux * mx + o.uy * my : 0, v0 = me.ux * mx + me.uy * my - vo; if (o && p.t < .3) { const k = me.vx * mx + me.vy * my - (o.vx * mx + o.vy * my); if (k > 0) { o.vx += mx * k * 1.1; o.vy += my * k * 1.1; me.vx -= mx * k * .12; me.vy -= my * k * .12; } return true; } /* taking off: shoulder through */ if (v0 < 2.2) return v0 < 0; p.hits ??= 0;
+    const e = Math.max(.66, .94 - p.hits * .035), vn = me.vx * mx + me.vy * my, dv = vo - e * v0 - vn; me.vx += mx * dv; me.vy += my * dv; me.w += (me.vx * -my + me.vy * mx) * .25; if (o) { const k = v0 * .45 * Math.min(1.6, o.im / me.im); o.vx += mx * k; o.vy += my * k; }
+    if (this.t - (p.hitT ?? -1) > .07) { p.hitT = this.t; p.hits++; this.poke(me, mx, my, Math.min(11, v0 * .85)); if (o) this.poke(o, mx, my, Math.min(6, v0 * .45)); p.v0 = v0; p.nx = mx; p.ny = my; this.on.power?.('boing', p); } return true;
+  }
+  rub([a, b, nx, ny, jn], h) {
+    if (this.pow?.k === 3 && (a === this.pow.b || b === this.pow.b) && this.bounce(a, b, nx, ny)) return;
+    const bx = b ? b.vx : 0, by = b ? b.vy : 0, wa = a.im, wb = b ? b.im : 0, vn = (bx - a.vx) * nx + (by - a.vy) * ny;
+    if (-vn > 2.2) { const j = Math.min(7, -vn * .55); if (!a.hit || this.t - a.hit > .09) { a.hit = this.t; this.poke(a, nx, ny, j * (b ? wa / (wa + wb) : 1)); this.on.hit?.(a, -vn, b); } if (b && (!b.hit || this.t - b.hit > .09)) { b.hit = this.t; this.poke(b, nx, ny, j * wb / (wa + wb)); } }
+    const k = -vn * (1 - Math.exp(-h * 34)) / (wa + wb); a.vx -= nx * k * wa; a.vy -= ny * k * wa; if (b) { b.vx += nx * k * wb; b.vy += ny * k * wb; }
+    const tx = -ny, ty = nx, vt = ((b ? b.vx : 0) - a.vx) * tx + ((b ? b.vy : 0) - a.vy) * ty - a.w * a.R - (b ? b.w * b.R : 0);
+    let jt = -vt / ((wa + wb) * 3); const m = .32 * Math.abs(jn); jt = Math.max(-m, Math.min(m, jt));
+    a.vx -= tx * jt * wa; a.vy -= ty * jt * wa; a.w -= jt * 2 * wa / a.R; if (b) { b.vx += tx * jt * wb; b.vy += ty * jt * wb; b.w -= jt * 2 * wb / b.R; }
+  }
+  shape(b, dt) {
+    const lim = b._l || (b._l = new Float32Array(N)), n = b.near, sp = Math.hypot(b.vx, b.vy), rub = this.pow?.k === 3 && this.pow.b === b, st = Math.min(rub ? .3 : .15, sp * (rub ? .019 : .009)), va = Math.atan2(b.vy, b.vx), ca = Math.cos(2 * va), sa = Math.sin(2 * va);
+    let A = 0;
+    for (let i = 0; i < N; i++) {
+      let l = 3; for (let j = 0; j < n.length; j += 3) { const c = C[i] * n[j] + S[i] * n[j + 1]; if (c > .12) { const q = Math.max(.3, n[j + 2]) / c; if (q < l) l = q; } }
+      lim[i] = l; const t = Math.min(1, l); A += t * t;
+    }
+    const bulge = Math.min(1.16, Math.sqrt(N / A)), h = dt / 2;
+    for (let k = 0; k < 2; k++) {
+      let M = 0; const s = b.s, v = b.v;
+      for (let i = 0; i < N; i++) {
+        const c2 = (2 * C[i] * C[i] - 1) * ca + 2 * S[i] * C[i] * sa, o = bulge * (1 + st * c2), l = lim[i], e = Math.max(.09 - Math.abs(o - l), 0), t = Math.min(o, l) - e * e / .36;
+        const lap = s[(i + 1) % N] + s[(i + N - 1) % N] - 2 * s[i]; v[i] += ((t - s[i]) * 760 - v[i] * 8.5 + lap * 900) * h;
+      }
+      for (let i = 0; i < N; i++) { s[i] += v[i] * h; if (s[i] > lim[i] + .012) { s[i] = lim[i] + .012; if (v[i] > 0) v[i] = 0; } s[i] = Math.max(.45, Math.min(1.45, s[i])); M += s[i] * s[i]; }
+      b.zs += (Math.min(1.25, Math.max(.85, N / M)) - b.zs) * .3;
+    }
+    for (let i = 0; i < N; i++) { const g = Math.max(.04, Math.min(1, (lim[i] - .98) / .42)); b.gap[i] += (g - b.gap[i]) * .3; const c = Math.max(0, 1 - Math.abs(lim[i] - b.s[i]) / .05); b.con[i] += (c - b.con[i]) * .4; }
+  }
+  fuse(m) {
+    const { a, b } = m, wa = b.im / (a.im + b.im), x = a.x * wa + b.x * (1 - wa), y = a.y * wa + b.y * (1 - wa); this.b = this.b.filter(q => q !== a && q !== b);
+    const nb = this.on.fuse(m.kind, x, y, m);
+    if (nb) { nb.grow = .7; nb.R = nb.R0 * .7; nb.vx = (a.vx + b.vx) * .25; nb.vy = (a.vy + b.vy) * .25 + 1.5; nb.a = (a.a + b.a) / 2; nb.landed = true; this.add(nb); const an = Math.atan2(b.y - a.y, b.x - a.x); this.poke(nb, Math.cos(an), Math.sin(an), -4); }
+    this.blast(x, y, (nb ? nb.R0 : 3) * 2.1, nb ? 3.4 : 9, nb);
+  }
+  // Powers: each one is a short push on gravity or on the monsters, never a teleport, so the jelly stays believable.
+  power(b) { if (this.pow || b.merging) return false; this.pow = { b, k: b.kind, t: 0, x: b.x, y: b.y, n: 0 }; this.calm = 3.2; if (b.kind === 3) { this.pow.y0 = b.y; // off it goes, head first; lying down or upside down it still gets some lift
+      let dx = -Math.sin(b.a), dy = Math.max(.42, Math.cos(b.a)); const l = Math.hypot(dx, dy); dx /= l; dy /= l; b.vx = dx * 16; b.vy = dy * 16; b.w *= .3; this.poke(b, dx, dy, -9);
+      for (const o of this.b) { const ox = o.x - b.x, oy = o.y - b.y, along = ox * dx + oy * dy, off = ox * -dy + oy * dx; if (o !== b && along > 0 && Math.abs(off) < (o.R + b.R) * .9) { o.vx += dx * 12 - dy * Math.sign(off || 1) * 1.5; o.vy = Math.max(o.vy, dy * 13); this.poke(o, dx, dy, -4); } } } return true; }
+  runPower(dt) {
+    const p = this.pow, k = p.k, B = this.b, t = p.t += dt; if (B.includes(p.b)) { p.x = p.b.x; p.y = p.b.y; } this.gx = 0; this.gy = 1; let end = 1;
+    if (k === 3) { end = p.n ? Math.max(p.n + .75, 2.9) : 9; if (p.b.vy < -3) p.f = 1; if (!p.n && ((p.f && p.b.vy > -1.5) || t > 1.5 || (t > .3 && !p.f && p.b.y - p.y0 < .3))) { p.n = t; for (const o of B) if (o !== p.b) { const j = 6.5 + Math.random() * 3; o.vy += j; o.vx += (Math.random() - .5) * 5; this.poke(o, 0, 1, 4); } this.on.power?.('slam', p); } }
+    if (k === 4) { end = 1.7; const e = Math.sin(Math.min(1, t / end) * Math.PI); this.gx = Math.sin(t * 7.4) * 1.5 * e; this.gy = 1 - .35 * e; }
+    if (k === 5) { end = 1.35; if (t < 1.05) { p.b.vx *= Math.exp(-dt * 14); p.b.vy *= Math.exp(-dt * 14); p.y = Math.min(p.y, this.M.LINE - 2.35); for (const o of B) if (o !== p.b) { const dx = p.x - o.x, dy = p.y + .4 - o.y, d = Math.hypot(dx, dy) || 1, a = 46 * dt; o.vx += dx / d * a + -dy / d * a * .45; o.vy += dy / d * a + dx / d * a * .45; } this.gy = .25; } else if (!p.n) { p.n = 1; this.blast(p.x, p.y, 4.5, 8, p.b); this.on.power?.('sneeze', p); } }
+    if (k === 6) { end = 1.5; const q = p.q || (p.q = B.filter(o => !o.merging && !o.special && o !== p.b && o.kind < 3).sort((a, b) => a.kind - b.kind || a.y - b.y).slice(0, 7)); if (t > .3 + p.n * .13 && p.n < q.length) { const o = q[p.n++]; if (B.includes(o) && !o.merging) this.on.grow?.(o, p); } }
+    if (k === 7) { end = 2.7; const e = Math.min(1, t * 4, (end - t) * 2.5); this.gy = 1 - e; for (const o of B) { const c = Math.cos(o.x / this.M.W * Math.PI * .95), up = o.y > this.M.LINE + 1.05 ? -1 : c, a = dt * 15 * e; o.vy += (up * 3.6 - o.vy) * dt * 3.4 * e; o.vx += (Math.sin(t * 2.6 + o.id * 1.7) * 2.6 * (o.y > this.M.LINE - 3.35 ? 1 : .7) - o.vx) * dt * 3 * e; o.w += Math.sin(t * 3 + o.id) * a * .3; } }
+    if (k === 8) { end = 2.4; this.gy = .12; for (const o of B) { let m = null, bd = 1e9; for (const r of B) if (r !== o && r.kind === o.kind && !o.merging && !o.special) { const d = Math.hypot(r.x - o.x, r.y - o.y); if (d < bd) { bd = d; m = r; } } o.mate = m; if (m) { const a = 58 * dt; o.vx += (m.x - o.x) / bd * a; o.vy += (m.y - o.y) / bd * a; } else { o.vx *= Math.exp(-dt * 3); o.vy *= Math.exp(-dt * 3); } o.vx += Math.sin(t * 9 + o.id * 2) * dt * 16; } }
+    if (k === 10) { end = 2.6; const u = t / end, go = u < .5 ? u * 2 : 2 - u * 2, dir = u < .5 ? 1 : -1, xf = p.xf = -this.M.W - 1.2 + (2 * this.M.W + 2.4) * go; for (const o of B) { const d = Math.abs(o.x - xf); if (d < 1.5) { const f = 1 - d / 1.5; o.vy += (9 - o.vy) * Math.min(1, dt * 16 * f); o.vx += dir * 26 * f * dt; } } }
+    if (k === 11) { if (!p.q) { const n = {}; for (const o of B) if (!o.special && !o.merging && o.kind < 6) (n[o.kind] ??= []).push(o); p.q = Object.values(n).sort((a, b) => b.length - a.length || a[0].kind - b[0].kind)[0]?.slice(0, 8) || []; } end = .9 + p.q.length * .16; if (t > .4 + p.n * .16 && p.n < p.q.length) { const o = p.q[p.n++]; if (this.b.includes(o) && !o.merging) this.on.zap?.(o, p); } }
+    if (k === 12) { end = 1.7; const q = p.q || (p.q = B.filter(o => !o.special && !o.merging && o !== p.b && o.kind > 0 && o.kind < 7).sort(() => Math.random() - .5).slice(0, 3)); if (t > .35 + p.n * .3 && p.n < q.length) { const o = q[p.n++]; if (this.b.includes(o) && !o.merging) this.on.gild?.(o, p); } }
+    if (t >= end) { this.pow = null; this.gx = 0; this.gy = 1; this.calm = 1.6; }
+  }
+  blast(x, y, r, f, skip) { for (const o of this.b) if (o !== skip) { const dx = o.x - x, dy = o.y - y, d = Math.hypot(dx, dy) || .01; if (d < r + o.R) { const k = f * Math.max(.15, 1 - d / (r + o.R)); o.vx += dx / d * k * .8; o.vy += dy / d * k * .8; this.poke(o, dx / d, dy / d, k * 1.4); } } }
+}
+// Where a point of the undeformed body ends up on screen; mirrors the vertex shader.
+export function place(b, x, y, z) {
+  const c = Math.cos(b.a), s = Math.sin(b.a), qx = x * c - y * s, qy = x * s + y * c, r = Math.hypot(qx, qy), u = ((Math.atan2(qy, qx) / TAU + 1) % 1) * N, i = Math.floor(u) % N, f = u - Math.floor(u), j = (i + 1) % N;
+  const w = Math.min(1, r / .7), ww = w * w * (3 - 2 * w), sc = 1 + ((b.s[i] * (1 - f) + b.s[j] * f) - 1) * ww, g = b.gap[i] * (1 - f) + b.gap[j] * f, k = r > 1 ? (sc + (r - 1) * g) / r : sc;
+  return [b.x + qx * k * b.R, b.y + qy * k * b.R, z * b.zs * b.R];
+}

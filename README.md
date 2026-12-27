@@ -1,0 +1,7 @@
+# Jar of Weirdos
+
+A one-thumb jar game: drop gummy monsters, melt two alike into a bigger, stranger one.
+
+Play: https://thomieg.github.io/JoM/
+
+This repository holds the files the website serves. No build step.
