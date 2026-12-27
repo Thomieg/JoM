@@ -4,6 +4,6 @@ A one-thumb jar game: drop gummy monsters, melt two alike into a bigger, strange
 
 Play: https://thomieg.github.io/JoM/
 
-This repository holds the files the website serves. No build step.
+This repository holds the files the website serves. No build step. `version.json` tells phones when there is something new to fetch.
 
 Copyright (c) 2026. All rights reserved, see LICENSE.
